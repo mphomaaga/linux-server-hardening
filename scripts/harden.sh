@@ -101,11 +101,49 @@ harden_ssh() {
 }
 
 # ---------------------------------------------------------------------------
+# 2. Firewall Configuration (UFW)
+# Why: A host-based firewall is the most fundamental network security control.
+#      Default-deny means only traffic you explicitly allow gets through.
+#      Without this, every listening service is exposed to the network.
+# CIS Benchmark: 3.5.x (Firewall Configuration)
+# ---------------------------------------------------------------------------
+harden_firewall() {
+    log_info "Configuring UFW firewall..."
+
+    # Install UFW if not present
+    if ! command -v ufw &> /dev/null; then
+        apt-get install -y ufw > /dev/null 2>&1
+        log_info "Installed UFW"
+    fi
+
+    # Set default policies: deny all incoming, allow all outgoing
+    # Why: This is the principle of least privilege applied to networking.
+    #      Nothing gets in unless you explicitly open the door.
+    #      Outgoing is allowed because the server needs to reach the internet
+    #      for updates, DNS resolution, etc.
+    ufw default deny incoming
+    ufw default allow outgoing
+
+    # Allow SSH (port 22)
+    # Why: If we block SSH without allowing it first, we lock ourselves out
+    #      of the server. This must come before enabling the firewall.
+    ufw allow 22/tcp
+
+    # Enable the firewall (--force skips the confirmation prompt)
+    # Why: UFW is installed but inactive by default on Ubuntu. It does
+    #      nothing until you explicitly enable it.
+    ufw --force enable
+
+    log_info "UFW firewall enabled. Default: deny incoming, allow outgoing. SSH allowed."
+}
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 main() {
     preflight
     harden_ssh
+    harden_firewall
     log_info "Hardening complete. Review changes and run Lynis to verify."
 }
 
