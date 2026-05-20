@@ -306,6 +306,126 @@ disable_services() {
 }
 
 # ---------------------------------------------------------------------------
+# 6. Kernel Hardening (sysctl)
+# Why: The kernel has configurable parameters that affect network security,
+#      memory protection, and process isolation. Defaults are permissive.
+#      These settings tighten them to match CIS recommendations.
+# CIS Benchmark: 3.3.x (Network Parameters) and 1.5.x (Kernel)
+# ---------------------------------------------------------------------------
+harden_kernel() {
+    log_info "Applying kernel hardening via sysctl..."
+
+    local sysctl_file="/etc/sysctl.d/99-hardening.conf"
+
+    cat > "$sysctl_file" << 'EOF'
+# Disable IP forwarding — this is a server, not a router
+net.ipv4.conf.all.forwarding = 0
+
+# Log suspicious packets (martians) for investigation
+net.ipv4.conf.all.log_martians = 1
+net.ipv4.conf.default.log_martians = 1
+
+# Enable reverse path filtering to prevent IP spoofing
+net.ipv4.conf.all.rp_filter = 1
+
+# Don't send ICMP redirects — only routers should do this
+net.ipv4.conf.all.send_redirects = 0
+
+# Reject source-routed packets on default interface
+net.ipv4.conf.default.accept_source_route = 0
+
+# Restrict access to kernel logs
+kernel.dmesg_restrict = 1
+
+# Restrict kernel pointer exposure
+kernel.kptr_restrict = 2
+
+# Enable SYN flood protection
+net.ipv4.tcp_syncookies = 1
+
+# Disable core dumps for setuid programs
+fs.suid_dumpable = 0
+
+# Use PID in core dump filenames
+kernel.core_uses_pid = 1
+
+# Restrict BPF JIT compiler to root
+net.core.bpf_jit_harden = 2
+
+# Restrict unprivileged BPF
+kernel.unprivileged_bpf_disabled = 1
+
+# Increase perf_event paranoid level
+kernel.perf_event_paranoid = 3
+
+# Disable SysRq key (emergency keyboard commands)
+kernel.sysrq = 0
+
+# Disable TTY line discipline autoloading
+dev.tty.ldisc_autoload = 0
+
+# Protect FIFOs in world-writable directories
+fs.protected_fifos = 2
+EOF
+
+    sysctl --system > /dev/null 2>&1
+    log_info "Kernel parameters hardened."
+}
+
+# ---------------------------------------------------------------------------
+# 7. Login Banners
+# Why: Legal banners warn unauthorized users that access is monitored and
+#      unauthorized use is prohibited. Many compliance frameworks require
+#      this. Lynis checks for it and flags weak/missing banners.
+# CIS Benchmark: 1.7.x (Warning Banners)
+# ---------------------------------------------------------------------------
+configure_banners() {
+    log_info "Configuring login banners..."
+
+    local banner_text="*********************************************************************
+UNAUTHORIZED ACCESS TO THIS SYSTEM IS PROHIBITED.
+
+This system is for authorized users only. All activity is monitored
+and logged. Unauthorized access will be reported to the appropriate
+authorities.
+*********************************************************************"
+
+    echo "$banner_text" > /etc/issue
+    echo "$banner_text" > /etc/issue.net
+
+    log_info "Login banners configured."
+}
+
+# ---------------------------------------------------------------------------
+# 8. Additional SSH Hardening (Lynis suggestions)
+# Why: Lynis flagged several SSH settings we didn't cover in the first pass.
+#      These further reduce attack surface.
+# ---------------------------------------------------------------------------
+harden_ssh_extra() {
+    log_info "Applying additional SSH hardening..."
+
+    local sshd_config="/etc/ssh/sshd_config"
+
+    # Disable TCP forwarding — prevents SSH tunneling through this server
+    sed -i 's/^#*AllowTcpForwarding.*/AllowTcpForwarding no/' "$sshd_config"
+
+    # Set log level to VERBOSE for better audit trail
+    sed -i 's/^#*LogLevel.*/LogLevel VERBOSE/' "$sshd_config"
+
+    # Limit max concurrent SSH sessions to 2
+    sed -i 's/^#*MaxSessions.*/MaxSessions 2/' "$sshd_config"
+
+    # Disable TCP keepalive — ClientAlive is more secure
+    sed -i 's/^#*TCPKeepAlive.*/TCPKeepAlive no/' "$sshd_config"
+
+    # Disable SSH agent forwarding
+    sed -i 's/^#*AllowAgentForwarding.*/AllowAgentForwarding no/' "$sshd_config"
+
+    systemctl restart ssh
+    log_info "Additional SSH hardening applied."
+}
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 main() {
@@ -315,6 +435,9 @@ main() {
     harden_passwords
     harden_audit
     disable_services
+    harden_kernel
+    configure_banners
+    harden_ssh_extra
 log_info "Hardening complete. Review changes and run Lynis to verify."
 }
 
