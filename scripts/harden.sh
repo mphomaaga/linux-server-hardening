@@ -205,6 +205,107 @@ harden_passwords() {
 }
 
 # ---------------------------------------------------------------------------
+# 4. Audit Logging
+# Why: Without logging, you have no way to detect or investigate a breach.
+#      auditd records system calls, file access, and authentication events
+#      so you can trace what happened, when, and by whom.
+# CIS Benchmark: 4.1.x (Configure System Accounting)
+# ---------------------------------------------------------------------------
+harden_audit() {
+    log_info "Configuring audit logging..."
+
+    # Install auditd if not present
+    if ! command -v auditctl &> /dev/null; then
+        apt-get install -y auditd audispd-plugins > /dev/null 2>&1
+        log_info "Installed auditd"
+    fi
+
+    # Enable and start the audit daemon
+    systemctl enable auditd
+    systemctl start auditd
+
+    # Configure audit rules
+    # Why: The default auditd install logs almost nothing useful. These
+    #      rules tell it what to watch. We write them to a rules file so
+    #      they persist across reboots.
+    local audit_rules="/etc/audit/rules.d/hardening.rules"
+
+    cat > "$audit_rules" << 'EOF'
+# Monitor changes to user/group files
+# Why: If an attacker adds a user or modifies group membership, these
+#      rules capture it. These files should rarely change on a server.
+-w /etc/passwd -p wa -k identity
+-w /etc/group -p wa -k identity
+-w /etc/shadow -p wa -k identity
+-w /etc/gshadow -p wa -k identity
+
+# Monitor changes to SSH configuration
+# Why: An attacker who gains access might weaken SSH settings to make
+#      re-entry easier. This catches any modification to sshd_config.
+-w /etc/ssh/sshd_config -p wa -k sshd
+
+# Monitor login/logout events
+# Why: Tracks who logged in when, failed attempts, and session activity.
+#      Essential for investigating unauthorized access.
+-w /var/log/auth.log -p wa -k auth
+-w /var/log/faillog -p wa -k auth
+-w /var/log/lastlog -p wa -k auth
+
+# Monitor changes to sudoers
+# Why: sudoers controls who can run commands as root. Any unauthorized
+#      change here is a critical security event.
+-w /etc/sudoers -p wa -k sudoers
+-w /etc/sudoers.d/ -p wa -k sudoers
+
+# Monitor changes to system time
+# Why: Attackers may change system time to invalidate logs or confuse
+#      forensic timelines. These rules catch any time modification.
+-a always,exit -F arch=b64 -S adjtimex -S settimeofday -k time-change
+-a always,exit -F arch=b32 -S adjtimex -S settimeofday -S stime -k time-change
+EOF
+
+    # Reload audit rules
+    augenrules --load > /dev/null 2>&1
+
+    log_info "Audit logging configured with file monitoring and auth tracking."
+}
+
+# ---------------------------------------------------------------------------
+# 5. Disable Unnecessary Services
+# Why: Every running service is a potential attack vector. If the server
+#      doesn't need it, turn it off. This reduces the attack surface to
+#      only what's required for the server's actual purpose.
+# CIS Benchmark: 2.2.x (Special Purpose Services)
+# ---------------------------------------------------------------------------
+disable_services() {
+    log_info "Disabling unnecessary services..."
+
+    # List of services that a hardened server typically doesn't need
+    # Each one is checked before disabling — if it's not installed, we skip it
+    local services=(
+        "avahi-daemon"    # mDNS/DNS-SD — used for local network discovery.
+                          # Servers don't need to advertise themselves.
+        "cups"            # Print server. Not needed on infrastructure servers.
+        "bluetooth"       # Bluetooth stack. No reason for this on a server.
+        "ModemManager"    # Cellular modem manager. Irrelevant for a server.
+    )
+
+    for svc in "${services[@]}"; do
+        if systemctl list-unit-files "${svc}.service" &> /dev/null; then
+            if systemctl is-active --quiet "$svc" 2>/dev/null; then
+                systemctl stop "$svc"
+                systemctl disable "$svc"
+                log_info "Disabled: $svc"
+            else
+                log_info "Already inactive: $svc"
+            fi
+        fi
+    done
+
+    log_info "Unnecessary services check complete."
+}
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 main() {
@@ -212,6 +313,8 @@ main() {
     harden_ssh
     harden_firewall
     harden_passwords
+    harden_audit
+    disable_services
 log_info "Hardening complete. Review changes and run Lynis to verify."
 }
 
