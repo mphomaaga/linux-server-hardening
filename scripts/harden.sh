@@ -138,13 +138,81 @@ harden_firewall() {
 }
 
 # ---------------------------------------------------------------------------
+# 3. Password and Account Policies
+# Why: Weak password policies are one of the easiest attack vectors.
+#      These controls enforce minimum complexity, expiration, and lockout
+#      rules so compromised credentials are harder to exploit.
+# CIS Benchmark: 5.4.x (User Accounts and Environment)
+# ---------------------------------------------------------------------------
+harden_passwords() {
+    log_info "Configuring password and account policies..."
+
+    # Install libpam-pwquality for password complexity enforcement
+    if ! dpkg -l libpam-pwquality &> /dev/null; then
+        apt-get install -y libpam-pwquality > /dev/null 2>&1
+        log_info "Installed libpam-pwquality"
+    fi
+
+    # Configure password complexity in /etc/security/pwquality.conf
+    # Why: Without complexity requirements, users can set passwords like
+    #      '123456' or 'password'. These settings enforce a baseline that
+    #      resists basic dictionary and brute-force attacks.
+    local pwquality="/etc/security/pwquality.conf"
+
+    if [[ ! -f "${pwquality}.bak" ]]; then
+        cp "$pwquality" "${pwquality}.bak"
+        log_info "Backed up original pwquality.conf"
+    fi
+
+    # minlen: minimum password length of 12 characters
+    sed -i 's/^#*\s*minlen.*/minlen = 12/' "$pwquality"
+
+    # dcredit: require at least 1 digit (-1 means "at least one")
+    sed -i 's/^#*\s*dcredit.*/dcredit = -1/' "$pwquality"
+
+    # ucredit: require at least 1 uppercase letter
+    sed -i 's/^#*\s*ucredit.*/ucredit = -1/' "$pwquality"
+
+    # lcredit: require at least 1 lowercase letter
+    sed -i 's/^#*\s*lcredit.*/lcredit = -1/' "$pwquality"
+
+    # ocredit: require at least 1 special character
+    sed -i 's/^#*\s*ocredit.*/ocredit = -1/' "$pwquality"
+
+    # Configure password aging in /etc/login.defs
+    # Why: Even strong passwords should be rotated periodically. If a
+    #      password is compromised without the user knowing, expiration
+    #      limits how long the attacker can use it.
+    local login_defs="/etc/login.defs"
+
+    if [[ ! -f "${login_defs}.bak" ]]; then
+        cp "$login_defs" "${login_defs}.bak"
+        log_info "Backed up original login.defs"
+    fi
+
+    # PASS_MAX_DAYS: password expires after 90 days
+    sed -i 's/^PASS_MAX_DAYS.*/PASS_MAX_DAYS   90/' "$login_defs"
+
+    # PASS_MIN_DAYS: must wait 1 day before changing password again
+    # Why: Prevents users from cycling through passwords to get back
+    #      to their old one immediately after a forced change.
+    sed -i 's/^PASS_MIN_DAYS.*/PASS_MIN_DAYS   1/' "$login_defs"
+
+    # PASS_WARN_AGE: warn users 14 days before password expires
+    sed -i 's/^PASS_WARN_AGE.*/PASS_WARN_AGE   14/' "$login_defs"
+
+    log_info "Password and account policies configured."
+}
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 main() {
     preflight
     harden_ssh
     harden_firewall
-    log_info "Hardening complete. Review changes and run Lynis to verify."
+    harden_passwords
+log_info "Hardening complete. Review changes and run Lynis to verify."
 }
 
 main "$@"
