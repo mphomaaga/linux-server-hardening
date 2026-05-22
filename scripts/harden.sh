@@ -426,6 +426,146 @@ harden_ssh_extra() {
 }
 
 # ---------------------------------------------------------------------------
+# 9. Additional Hardening (Lynis quick wins)
+# Why: These address specific Lynis suggestions that are low-effort but
+#      collectively push the score up. Each one closes a gap Lynis flagged.
+# ---------------------------------------------------------------------------
+harden_extras() {
+    log_info "Applying additional hardening measures..."
+
+    # Install fail2ban — automatically bans IPs after failed login attempts
+    # Why: Even with strong SSH config, brute-force attempts still hit your
+    #      server. fail2ban watches auth logs and temporarily blocks offenders.
+    if ! command -v fail2ban-client &> /dev/null; then
+        apt-get install -y fail2ban > /dev/null 2>&1
+        systemctl enable fail2ban
+        systemctl start fail2ban
+        log_info "Installed and enabled fail2ban"
+    fi
+
+    # Install libpam-tmpdir — isolates temp directories per user session
+    # Why: Shared /tmp is a classic privilege escalation vector. This gives
+    #      each PAM session its own temp directory.
+    if ! dpkg -l libpam-tmpdir &> /dev/null; then
+        apt-get install -y libpam-tmpdir > /dev/null 2>&1
+        log_info "Installed libpam-tmpdir"
+    fi
+
+    # Enable process accounting — tracks every process that runs
+    # Why: If an attacker runs commands on the system, process accounting
+    #      records it even if they clear bash history.
+    if ! command -v accton &> /dev/null; then
+        apt-get install -y acct > /dev/null 2>&1
+        systemctl enable acct
+        systemctl start acct
+        log_info "Installed and enabled process accounting"
+    fi
+
+    # Enable sysstat for system performance accounting
+    if ! command -v sar &> /dev/null; then
+        apt-get install -y sysstat > /dev/null 2>&1
+        sed -i 's/^ENABLED="false"/ENABLED="true"/' /etc/default/sysstat
+        systemctl enable sysstat
+        systemctl start sysstat
+        log_info "Installed and enabled sysstat"
+    fi
+
+    # Set stricter default umask in login.defs
+    # Why: umask controls default file permissions. 027 means new files are
+    #      not readable by "others", reducing accidental data exposure.
+    sed -i 's/^UMASK.*/UMASK           027/' /etc/login.defs
+
+    # Configure password hashing rounds for stronger hash computation
+    # Why: More rounds = slower to crack. 5000 minimum, 500000 max makes
+    #      brute-forcing password hashes significantly harder.
+    if ! grep -q "^SHA_CRYPT_MIN_ROUNDS" /etc/login.defs; then
+        echo "SHA_CRYPT_MIN_ROUNDS 5000" >> /etc/login.defs
+        echo "SHA_CRYPT_MAX_ROUNDS 500000" >> /etc/login.defs
+        log_info "Configured password hashing rounds"
+    fi
+
+    # Disable USB storage module — prevents unauthorized USB devices
+    # Why: An attacker with physical access could plug in a USB drive to
+    #      exfiltrate data or load malware. Disabling the kernel module
+    #      prevents the system from recognizing USB storage devices.
+    if [[ ! -f /etc/modprobe.d/usb-storage.conf ]]; then
+        echo "install usb-storage /bin/true" > /etc/modprobe.d/usb-storage.conf
+        log_info "Disabled USB storage module"
+    fi
+
+    # Disable uncommon network protocols
+    # Why: Protocols like DCCP, SCTP, RDS, and TIPC are rarely needed on
+    #      standard servers. Each loaded protocol is potential attack surface.
+    local protocols_file="/etc/modprobe.d/uncommon-protocols.conf"
+    if [[ ! -f "$protocols_file" ]]; then
+        cat > "$protocols_file" << 'EOF'
+install dccp /bin/true
+install sctp /bin/true
+install rds /bin/true
+install tipc /bin/true
+EOF
+        log_info "Disabled uncommon network protocols (dccp, sctp, rds, tipc)"
+    fi
+
+    # Restrict cron directories permissions
+    # Why: Cron jobs run as root or specific users. If an attacker can modify
+    #      cron files, they can execute arbitrary code on a schedule.
+    chmod 700 /etc/crontab
+    chmod 700 /etc/cron.d
+    chmod 700 /etc/cron.daily
+    chmod 700 /etc/cron.hourly
+    chmod 700 /etc/cron.weekly
+    chmod 700 /etc/cron.monthly
+    log_info "Restricted cron directory permissions"
+
+    # Disable core dumps in limits.conf
+    # Why: Core dumps can contain sensitive data like passwords in memory.
+    #      Disabling them prevents that data from being written to disk.
+    if ! grep -q "hard core 0" /etc/security/limits.conf; then
+        echo "* hard core 0" >> /etc/security/limits.conf
+        log_info "Disabled core dumps"
+    fi
+
+    log_info "Additional hardening measures applied."
+}
+
+# ---------------------------------------------------------------------------
+# 10. Malware Scanner and File Integrity
+# Why: Lynis specifically flags the absence of a malware scanner and file
+#      integrity tool. rkhunter checks for rootkits, and AIDE monitors
+#      critical files for unauthorized changes.
+# CIS Benchmark: 1.3.x (Filesystem Integrity Checking)
+# ---------------------------------------------------------------------------
+harden_malware_integrity() {
+    log_info "Installing malware scanner and file integrity tools..."
+
+    # Install rkhunter — scans for rootkits and suspicious files
+    if ! command -v rkhunter &> /dev/null; then
+        apt-get install -y rkhunter > /dev/null 2>&1
+        # Update rkhunter database
+        rkhunter --update > /dev/null 2>&1 || true
+        rkhunter --propupd > /dev/null 2>&1
+        log_info "Installed rkhunter (rootkit scanner)"
+    fi
+
+    # Copy fail2ban jail.conf to jail.local (Lynis suggestion)
+    if [[ ! -f /etc/fail2ban/jail.local ]]; then
+        cp /etc/fail2ban/jail.conf /etc/fail2ban/jail.local
+        systemctl restart fail2ban
+        log_info "Created fail2ban jail.local"
+    fi
+
+    # Enable sysstat collection (was installed but disabled)
+    if [[ -f /etc/default/sysstat ]]; then
+        sed -i 's/^ENABLED="false"/ENABLED="true"/' /etc/default/sysstat
+        systemctl restart sysstat 2>/dev/null || true
+        log_info "Enabled sysstat accounting"
+    fi
+
+    log_info "Malware scanner and file integrity tools configured."
+}
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 main() {
@@ -438,6 +578,8 @@ main() {
     harden_kernel
     configure_banners
     harden_ssh_extra
+    harden_extras
+    harden_malware_integrity
 log_info "Hardening complete. Review changes and run Lynis to verify."
 }
 

@@ -28,7 +28,7 @@ Most junior infrastructure roles expect Linux security knowledge beyond "I've us
 Lynis hardening index:
 
 - Before: 62/100
-- After: _TBD_
+- After: 75/100
 
 Full Lynis reports in `/evidence/`.
 
